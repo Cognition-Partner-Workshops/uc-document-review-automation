@@ -2,7 +2,7 @@
 
 import logging
 import re
-from typing import Optional
+from enum import Enum
 
 logger = logging.getLogger(__name__)
 
@@ -30,11 +30,31 @@ ADDRESS_ABBREVIATIONS: dict[str, str] = {
 NAME_NOISE = {"mr", "mrs", "ms", "dr", "jr", "sr", "ii", "iii", "iv"}
 
 
+class NameMatchStrategy(Enum):
+    """Supported strategies for fuzzy name comparison."""
+
+    JACCARD = "jaccard"
+    LEVENSHTEIN = "levenshtein"
+
+
 class FuzzyComparator:
     """Specialized fuzzy matching for names and addresses."""
 
+    def __init__(
+        self, name_strategy: NameMatchStrategy = NameMatchStrategy.JACCARD
+    ) -> None:
+        self._name_strategy = name_strategy
+
+    @property
+    def name_strategy(self) -> NameMatchStrategy:
+        return self._name_strategy
+
     def compare_names(self, name_a: str, name_b: str) -> float:
-        """Compare two person names with tolerance for ordering and prefixes."""
+        """Compare two person names with tolerance for ordering and prefixes.
+
+        Uses the configured strategy (Jaccard or Levenshtein) to compute
+        similarity after cleaning and normalizing name tokens.
+        """
         tokens_a = self._clean_name_tokens(name_a)
         tokens_b = self._clean_name_tokens(name_b)
 
@@ -43,13 +63,9 @@ class FuzzyComparator:
         if not tokens_a or not tokens_b:
             return 0.0
 
-        # Check if all tokens from one name appear in the other
-        set_a = set(tokens_a)
-        set_b = set(tokens_b)
-        intersection = set_a & set_b
-        union = set_a | set_b
-
-        return len(intersection) / len(union) if union else 0.0
+        if self._name_strategy == NameMatchStrategy.JACCARD:
+            return self._jaccard_token_similarity(tokens_a, tokens_b)
+        return self._levenshtein_name_similarity(tokens_a, tokens_b)
 
     def compare_addresses(self, addr_a: str, addr_b: str) -> float:
         """Compare two addresses with abbreviation normalization."""
@@ -65,6 +81,69 @@ class FuzzyComparator:
         union = tokens_a | tokens_b
 
         return len(intersection) / len(union) if union else 0.0
+
+    @staticmethod
+    def _jaccard_token_similarity(
+        tokens_a: list[str], tokens_b: list[str]
+    ) -> float:
+        """Compute Jaccard similarity over token sets."""
+        set_a = set(tokens_a)
+        set_b = set(tokens_b)
+        intersection = set_a & set_b
+        union = set_a | set_b
+        return len(intersection) / len(union) if union else 0.0
+
+    @staticmethod
+    def _levenshtein_distance(s: str, t: str) -> int:
+        """Compute the Levenshtein edit distance between two strings.
+
+        Uses the standard dynamic-programming algorithm with O(min(m, n))
+        space via a single-row buffer.
+        """
+        if s == t:
+            return 0
+        if not s:
+            return len(t)
+        if not t:
+            return len(s)
+
+        # Ensure s is the shorter string for space efficiency
+        if len(s) > len(t):
+            s, t = t, s
+
+        prev_row = list(range(len(s) + 1))
+        for j, t_char in enumerate(t):
+            curr_row = [j + 1] + [0] * len(s)
+            for i, s_char in enumerate(s):
+                cost = 0 if s_char == t_char else 1
+                curr_row[i + 1] = min(
+                    curr_row[i] + 1,       # insertion
+                    prev_row[i + 1] + 1,   # deletion
+                    prev_row[i] + cost,     # substitution
+                )
+            prev_row = curr_row
+
+        return prev_row[-1]
+
+    @classmethod
+    def _levenshtein_name_similarity(
+        cls, tokens_a: list[str], tokens_b: list[str]
+    ) -> float:
+        """Compute normalized Levenshtein similarity for name tokens.
+
+        Sorts tokens alphabetically so that reordered names (e.g.
+        "Smith John" vs "John Smith") are compared fairly, then computes
+        1 - (edit_distance / max_length) on the joined strings.
+        """
+        joined_a = " ".join(sorted(tokens_a))
+        joined_b = " ".join(sorted(tokens_b))
+
+        if joined_a == joined_b:
+            return 1.0
+
+        max_len = max(len(joined_a), len(joined_b))
+        distance = cls._levenshtein_distance(joined_a, joined_b)
+        return 1.0 - (distance / max_len)
 
     @staticmethod
     def _clean_name_tokens(name: str) -> list[str]:

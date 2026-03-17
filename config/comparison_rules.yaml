@@ -10,8 +10,10 @@ field_rules:
     - tracking_number
 
   # Fuzzy matching with tolerance
+  # Supported name_strategy values: "jaccard" (default), "levenshtein"
   fuzzy_match:
     name_fields:
+      strategy: jaccard
       threshold: 0.85
       fields:
         - borrower_name
